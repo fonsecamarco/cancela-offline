@@ -1,5 +1,7 @@
 # Cancela Offline
 
+[![CI](https://github.com/fonsecamarco/cancela-offline/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/fonsecamarco/cancela-offline/actions/workflows/ci.yml)
+
 Backend de portfólio que simula uma cancela de estacionamento. A API registra entrada e saída mesmo quando o PostgreSQL central está indisponível. Quando a conexão volta, o estacionamento envia os movimentos pendentes e recebe os nomes de exibição atualizados das pistas.
 
 **Stack** — Java 21, Spring Boot, Spring JDBC, Maven Wrapper, Flyway, PostgreSQL 17, Docker Compose, JUnit e Testcontainers.
