@@ -1,6 +1,26 @@
 name: cancela-offline
 
 services:
+  api:
+    build: .
+    environment:
+      CANCELA_DB_URL: jdbc:postgresql://postgres:5432/cancela
+      CANCELA_DB_USUARIO: cancela
+      CANCELA_DB_SENHA: cancela-local
+      CANCELA_CENTRAL_URL: jdbc:postgresql://postgres-central:5432/cancela_central
+      CANCELA_CENTRAL_USUARIO: cancela
+      CANCELA_CENTRAL_SENHA: cancela-central
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
   postgres:
     image: postgres:17
     environment:

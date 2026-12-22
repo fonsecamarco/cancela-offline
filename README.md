@@ -6,6 +6,8 @@ Backend de portfólio que simula uma cancela de estacionamento. A API registra e
 
 **Stack** — Java 21, Spring Boot, Spring JDBC, Maven Wrapper, Flyway, PostgreSQL 17, Docker Compose, JUnit e Testcontainers.
 
+![Demonstração no Compose: com o central parado, a API registra a entrada e a saída. Assim que o central volta, os dois movimentos chegam em ordem.](docs/demo-offline.gif)
+
 ## Como os dois bancos trabalham
 
 | Sentido | O que acontece |
@@ -17,17 +19,27 @@ A demonstração cobre um estacionamento consumidor. A API atende em loopback e 
 
 ## Executar localmente
 
-Use Git, JDK 21 e Docker com Compose. O Maven Wrapper baixa o Maven na primeira execução. Os exemplos são para PowerShell. Em Linux e macOS, use `./mvnw verify` para compilar e testar.
+Use Git e Docker com Compose. O Dockerfile compila a aplicação com Java 21 e o Compose inicia a API com os dois bancos.
 
-```powershell
+```sh
 git clone https://github.com/fonsecamarco/cancela-offline.git
 cd cancela-offline
+docker compose up -d --build --wait
+```
+
+A API atende em `http://127.0.0.1:8080`. O banco local (`postgres`) fica em `127.0.0.1:55432` e o central (`postgres-central`) em `127.0.0.1:55433`, com volumes separados. O Flyway migra o local na partida e o central na primeira conexão bem-sucedida da rotina. A API espera apenas pelo banco local. Para demonstrar a partida com o central indisponível, rode `docker compose up -d --build --wait api` em um ambiente novo ou depois de `docker compose down`.
+
+### Desenvolver com o JAR
+
+Com JDK 21 e Docker, rode os testes e gere o JAR com o Maven Wrapper. Para executar a API no host, suba somente os bancos. Em Linux e macOS, use `./mvnw verify` no primeiro comando.
+
+```powershell
 .\mvnw.cmd verify
-docker compose up -d --wait
+docker compose up -d --wait postgres postgres-central
 java -jar target/cancela-offline-0.1.0-SNAPSHOT.jar
 ```
 
-O `verify` executa os testes de integração com PostgreSQL no Testcontainers e gera o JAR. A API atende em `http://127.0.0.1:8080`. O Compose sobe o banco local (`postgres`) em `127.0.0.1:55432` e o central (`postgres-central`) em `127.0.0.1:55433`, com volumes separados. O Flyway migra o local na partida e o central na primeira conexão bem-sucedida da rotina. Para demonstrar a partida sem o central, inicie apenas o PostgreSQL local com `docker compose up -d --wait postgres` antes de executar o JAR.
+O `verify` executa os testes de integração com PostgreSQL no Testcontainers. Ao alternar do Compose completo para o JAR, rode `docker compose stop api` primeiro para liberar a porta 8080.
 
 Para apontar para outros bancos, use `CANCELA_DB_URL`, `CANCELA_DB_USUARIO` e `CANCELA_DB_SENHA` para o local, e `CANCELA_CENTRAL_URL`, `CANCELA_CENTRAL_USUARIO` e `CANCELA_CENTRAL_SENHA` para o central. As credenciais do Compose são para demonstração local. O intervalo entre execuções é de `2s` (`CANCELA_SYNC_INTERVALO`). Use `CANCELA_SYNC_HABILITADA=false` para executar apenas o fluxo local.
 
@@ -45,7 +57,7 @@ O identificador de ticket é um UUID e pode ser consultado após reiniciar a apl
 
 ### 1. Entregar a configuração inicial
 
-Mantenha o JAR rodando e execute os comandos abaixo em outro terminal, na raiz do repositório. Aguarde a migração central indicada no log do JAR antes do primeiro `INSERT`.
+Com os três serviços rodando, execute os comandos abaixo em PowerShell na raiz do repositório. Antes do primeiro `INSERT`, confira a conclusão da migração central com `docker compose logs api`.
 
 ```powershell
 docker compose exec -T postgres-central psql -U cancela -d cancela_central -c "INSERT INTO configuracao_pista (pista, nome_exibicao) VALUES ('entrada-1', 'Acesso principal') RETURNING versao;"
@@ -99,11 +111,13 @@ Neste roteiro, parar o central também interrompe as publicações, por isso o n
 .\mvnw.cmd "-Dtest=SincronizacaoConfiguracoesTest" test
 ```
 
-Para encerrar a demonstração, pare o JAR com Ctrl+C e execute `docker compose down` para preservar os volumes.
+Para encerrar a demonstração e preservar os volumes, execute `docker compose down`.
 
 ## Verificações
 
-A suíte tem nove testes de integração com PostgreSQL. Ela cobre entrada e saída, concorrência na saída, falha na confirmação, reconexão e reenvio, inclusive de uma configuração antiga. Em uma execução de ponta a ponta com o JAR, a entrada recebeu `201` e a saída `200` durante a interrupção. Após a reconexão, a configuração nova chegou ao local e os dois eventos ficaram em ordem no central. Com a confirmação local da entrada bloqueada no teste, o central recebeu 11 tentativas com o mesmo UUID e persistiu uma única linha para essa entrada.
+A suíte tem nove testes de integração com PostgreSQL. Ela cobre entrada e saída, concorrência na saída, falha na confirmação, reconexão e reenvio, inclusive de uma configuração antiga. Com a confirmação local da entrada bloqueada no teste, o central recebeu 11 tentativas com o mesmo UUID e persistiu uma única linha para essa entrada.
+
+Na execução do Compose mostrada no GIF, a entrada recebeu `201` e a saída `200` com o central parado, deixando duas pendências locais. Na volta, o mesmo contêiner da API enviou os dois eventos em ordem e a outbox ficou sem pendências para o ticket. A nova configuração de pista também chegou ao banco local. Em outra execução, a API iniciou com apenas o banco local e retornou `201` ao registrar uma entrada.
 
 ## Licença
 
