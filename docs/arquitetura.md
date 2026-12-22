@@ -10,7 +10,7 @@ Cada pendência tem um UUID próprio e referencia o ticket que contém os dados 
 
 ## Dois bancos na prática
 
-O PostgreSQL local atende as pistas. O PostgreSQL central guarda a cópia dos movimentos. A API e a confirmação das pendências usam a fonte de dados local. A rotina agendada abre uma conexão central independente, com limites de tempo de conexão e leitura. A migração do central fica em `db/central` e roda na rotina de envio, depois que existe uma pendência. A partida da API depende apenas do banco local.
+O PostgreSQL local atende as pistas. O PostgreSQL central guarda a cópia dos movimentos e é a origem das configurações das pistas. A API usa a fonte de dados local. As duas rotinas agendadas usam conexões centrais independentes, com limites de tempo de conexão e leitura. Elas compartilham a migração do central em `db/central`, executada em segundo plano. A partida da API depende apenas do banco local. Depois de migrar o esquema, uma falha na confirmação de um fluxo mantém o outro agendamento livre para operar.
 
 ## Do estacionamento para o central
 
@@ -20,12 +20,17 @@ O PostgreSQL local atende as pistas. O PostgreSQL central guarda a cópia dos mo
 
 A demonstração conserva as linhas da outbox e os volumes dos dois bancos. O fluxo retoma pendências após desconexões e reinícios que preservam os dados. Restaurar o central a partir de uma cópia anterior exigiria reenviar também os movimentos já confirmados.
 
-## Planejado para o próximo incremento
+## Do central para o estacionamento
 
-O nome de exibição de uma pista é um exemplo de dado editado no central. A alteração e sua pendência de entrega devem ser gravadas juntas no central. A rotina local busca as pendências, aplica a atualização no banco local de forma idempotente e só então confirma a entrega no central. A aplicação local continua com a última configuração recebida durante a queda de conexão. A entrega dessa configuração considera um único estacionamento consumidor na primeira versão.
+1. O publicador insere uma linha em `configuracao_pista` no central. A mesma linha contém o nome, a versão gerada pelo banco e a pendência de entrega (`entregue_em` vazio). A publicação e a pendência são confirmadas juntas nesse único `INSERT`.
+2. A rotina busca as publicações pendentes. No banco local, grava uma linha por pista e só troca seu nome se a versão recebida for maior. A comparação é parte do `ON CONFLICT` no PostgreSQL, sob disputa pela mesma linha. A aplicação da configuração escreve apenas na tabela local de configurações. [INSERT no PostgreSQL](https://www.postgresql.org/docs/17/sql-insert.html#SQL-ON-CONFLICT)
+3. Após a transação local, a rotina preenche `entregue_em` no central para aquela versão. Repetir uma publicação igual ou antiga preserva o nome atual e ainda permite confirmar a entrega. Durante a queda, as consultas locais retornam a última versão que chegou.
+
+O campo `entregue_em` representa a confirmação de um único estacionamento. Cada mudança de nome é uma nova publicação no central.
 
 ## Cenários para demonstrar
 
 - Desconectar o banco central e registrar uma entrada seguida de uma saída no banco local. Reconectar e confirmar que ambos os movimentos chegaram ao central em ordem.
 - Simular uma falha depois de gravar no central e antes de confirmar a pendência no local. Repetir o envio e verificar que existe apenas um registro do evento no central.
 - Enviar duas solicitações concorrentes de saída para o mesmo ticket. Verificar que somente uma saída é registrada.
+- Publicar uma nova versão enquanto a aplicação está sem acesso ao central. Conferir o nome antigo no local, restaurar a conexão e verificar o nome novo e a confirmação no central.
