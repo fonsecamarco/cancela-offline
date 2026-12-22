@@ -1,103 +1,108 @@
 # Cancela Offline
 
-Backend de portfólio em Java 21, Spring Boot e PostgreSQL. Simula as cancelas de um estacionamento que continua operando durante quedas de internet.
+Backend de portfólio que simula uma cancela de estacionamento. A API registra entrada e saída mesmo quando o PostgreSQL central está indisponível. Quando a conexão volta, o estacionamento envia os movimentos pendentes e recebe os nomes de exibição atualizados das pistas.
 
-## O que já funciona
+**Stack** — Java 21, Spring Boot, Spring JDBC, Maven Wrapper, Flyway, PostgreSQL 17, Docker Compose, JUnit e Testcontainers.
 
-A API emite um ticket na entrada e aceita uma única saída por ticket. Em cada operação, o movimento e a pendência de envio são gravados na mesma transação do PostgreSQL local. A API responde com sucesso após a confirmação. O ticket pode ser consultado pelo mesmo identificador após reiniciar a aplicação. As entradas e saídas pendentes são enviadas em segundo plano ao PostgreSQL central. Quando a conexão volta, a aplicação retoma o envio sem duplicar eventos. O central também publica nomes de exibição das pistas. O banco local conserva a última versão recebida de cada pista durante a queda.
+## Como os dois bancos trabalham
+
+| Sentido | O que acontece |
+| --- | --- |
+| Local → central | A API confirma o movimento e a pendência na mesma transação local. A rotina de envio usa o UUID da pendência como chave do evento no central, que descarta reenvios do mesmo UUID. A saída de um ticket só é enviada depois da confirmação da entrada. |
+| Central → local | Cada publicação do nome de exibição recebe uma versão. O local aplica apenas uma versão mais recente e o central marca a entrega após a gravação local. Durante a queda, o estacionamento conserva o último nome recebido. |
+
+A demonstração cobre um estacionamento consumidor. A API atende em loopback e a publicação das configurações é feita por SQL. A integração com cancelas físicas, pagamentos e interface gráfica fica fora do escopo. [Arquitetura e sincronização](docs/arquitetura.md) · [Convenções do repositório](AGENTS.md)
 
 ## Executar localmente
 
-Use JDK 21 e Docker com Compose. O Maven Wrapper baixa o Maven na primeira execução. Os exemplos usam PowerShell. Em Linux e macOS, use `./mvnw` no lugar de `.\mvnw.cmd`.
+Use Git, JDK 21 e Docker com Compose. O Maven Wrapper baixa o Maven na primeira execução. Os exemplos são para PowerShell. Em Linux e macOS, use `./mvnw verify` para compilar e testar.
 
 ```powershell
+git clone https://github.com/fonsecamarco/cancela-offline.git
+cd cancela-offline
 .\mvnw.cmd verify
 docker compose up -d --wait
 java -jar target/cancela-offline-0.1.0-SNAPSHOT.jar
 ```
 
-O comando `verify` compila, executa os testes de integração com PostgreSQL no Testcontainers e empacota a aplicação. No Compose, `postgres` atende em `127.0.0.1:55432` e `postgres-central` em `127.0.0.1:55433`, cada um com seu volume. O Flyway migra o banco local na partida e o central na primeira conexão bem-sucedida da rotina de sincronização. A API atende em `http://127.0.0.1:8080`.
+O `verify` executa os testes de integração com PostgreSQL no Testcontainers e gera o JAR. A API atende em `http://127.0.0.1:8080`. O Compose sobe o banco local (`postgres`) em `127.0.0.1:55432` e o central (`postgres-central`) em `127.0.0.1:55433`, com volumes separados. O Flyway migra o local na partida e o central na primeira conexão bem-sucedida da rotina. Para demonstrar a partida sem o central, inicie apenas o PostgreSQL local com `docker compose up -d --wait postgres` antes de executar o JAR.
 
-Para usar outros servidores, configure `CANCELA_DB_URL`, `CANCELA_DB_USUARIO` e `CANCELA_DB_SENHA` para o local e `CANCELA_CENTRAL_URL`, `CANCELA_CENTRAL_USUARIO` e `CANCELA_CENTRAL_SENHA` para o central. As credenciais padrão são para a demonstração. O intervalo entre execuções da sincronização é de `2s` e pode ser ajustado por `CANCELA_SYNC_INTERVALO`. Para executar só o fluxo local, use `CANCELA_SYNC_HABILITADA=false`.
+Para apontar para outros bancos, use `CANCELA_DB_URL`, `CANCELA_DB_USUARIO` e `CANCELA_DB_SENHA` para o local, e `CANCELA_CENTRAL_URL`, `CANCELA_CENTRAL_USUARIO` e `CANCELA_CENTRAL_SENHA` para o central. As credenciais do Compose são para demonstração local. O intervalo entre execuções é de `2s` (`CANCELA_SYNC_INTERVALO`). Use `CANCELA_SYNC_HABILITADA=false` para executar apenas o fluxo local.
 
-## Emitir um ticket e registrar a saída
+## API HTTP
 
-Em outro terminal, registre uma entrada.
+| Método e rota | Resposta |
+| --- | --- |
+| `POST /entradas` com `{"pista":"entrada-1"}` | `201 Created`, cabeçalho `Location` e ticket com `id`, `pista` e `entradaEm`. Retorna `400 Bad Request` para uma entrada inválida. |
+| `POST /tickets/{id}/saida` sem corpo | `200 OK` com o ticket e `saidaEm`. Retorna `409 Conflict` se a saída já foi registrada e `404 Not Found` se o ticket não existe. |
+| `GET /tickets/{id}` | `200 OK` com os dados do ticket, incluindo `saidaEm` após a saída, ou `404 Not Found` se o ticket não existe. |
 
-```powershell
-$resposta = Invoke-WebRequest -Uri http://127.0.0.1:8080/entradas -Method Post `
-  -ContentType 'application/json' -Body '{"pista":"entrada-1"}'
-$resposta.StatusCode
-$ticket = $resposta.Content | ConvertFrom-Json
-$ticket
-```
+O identificador de ticket é um UUID e pode ser consultado após reiniciar a aplicação. A API retorna `400 Bad Request` quando o identificador no caminho é inválido. As datas e horas são retornadas em UTC. O código da pista tem de 1 a 64 caracteres, começa com letra ASCII ou número e também aceita hífen e sublinhado nas posições seguintes.
 
-O `POST /entradas` retorna `201 Created`, o cabeçalho `Location` com `/tickets/{id}` e um JSON com `id` (UUID), `pista` e `entradaEm` (data e hora em UTC). A pista aceita de 1 a 64 caracteres, com letras ASCII, números, hífen e sublinhado, e deve começar com letra ou número. Dados inválidos retornam `400 Bad Request`.
+## Demonstrar queda e reconexão
 
-No terminal da aplicação, pressione Ctrl+C e execute novamente o comando `java -jar`, com o PostgreSQL em execução. No terminal em que emitiu o ticket, consulte o mesmo ID.
+### 1. Entregar a configuração inicial
 
-```powershell
-Invoke-RestMethod "http://127.0.0.1:8080/tickets/$($ticket.id)"
-```
-
-Registre a saída usando o mesmo ticket.
-
-```powershell
-Invoke-RestMethod -Method Post "http://127.0.0.1:8080/tickets/$($ticket.id)/saida"
-Invoke-RestMethod "http://127.0.0.1:8080/tickets/$($ticket.id)"
-```
-
-O `POST /tickets/{id}/saida` recebe o UUID no caminho e dispensa corpo. Retorna `200 OK` com os dados do ticket e `saidaEm` em UTC. Uma saída já registrada retorna `409 Conflict`, inclusive quando duas solicitações chegam ao mesmo tempo. Um ticket inexistente retorna `404 Not Found` e um UUID malformado retorna `400 Bad Request`.
-
-O `GET /tickets/{id}` retorna `200 OK` com os dados atuais do ticket ou `404 Not Found` para um UUID ausente no banco. O campo `saidaEm` aparece depois da saída.
-
-## Verificar a sincronização após uma queda
-
-Pare o central com `docker compose stop postgres-central`. Para demonstrar também a partida sem o central, inicie apenas o serviço local com `docker compose up -d --wait postgres` antes de executar o JAR.
-
-Com a aplicação em execução, emita um novo ticket na variável `$ticket` e registre a saída como na seção anterior. Consulte as pendências.
-
-```powershell
-docker compose exec -T postgres psql -U cancela -d cancela -c "SELECT id, tipo, enviado_em FROM outbox WHERE ticket_id = '$($ticket.id)';"
-```
-
-Os dois registros devem estar com `enviado_em` vazio. Religue o central e, após a próxima execução da rotina, consulte os dois bancos.
-
-```powershell
-docker compose up -d --wait postgres-central
-docker compose exec -T postgres-central psql -U cancela -d cancela_central -c "SELECT ordem, evento_id, tipo, ocorrido_em FROM movimento WHERE ticket_id = '$($ticket.id)' ORDER BY ordem;"
-docker compose exec -T postgres psql -U cancela -d cancela -c "SELECT id, tipo, enviado_em FROM outbox WHERE ticket_id = '$($ticket.id)';"
-```
-
-O central deve mostrar uma entrada seguida de uma saída, com os mesmos UUIDs da outbox. O local deve mostrar as duas confirmações em `enviado_em`. O teste de integração também força uma falha na confirmação local após a gravação central e verifica o reenvio.
-
-## Publicar e consultar a configuração de uma pista
-
-Com o JAR em execução e os dois bancos disponíveis, publique um nome no central. Cada `INSERT` cria uma versão e a deixa pendente para o estacionamento.
+Mantenha o JAR rodando e execute os comandos abaixo em outro terminal, na raiz do repositório. Aguarde a migração central indicada no log do JAR antes do primeiro `INSERT`.
 
 ```powershell
 docker compose exec -T postgres-central psql -U cancela -d cancela_central -c "INSERT INTO configuracao_pista (pista, nome_exibicao) VALUES ('entrada-1', 'Acesso principal') RETURNING versao;"
 docker compose exec -T postgres psql -U cancela -d cancela -c "SELECT pista, nome_exibicao, versao FROM configuracao_pista WHERE pista = 'entrada-1';"
 ```
 
-Se o objeto central ainda estiver sendo criado pelo Flyway, aguarde a migração antes do primeiro `INSERT`. Depois de publicar, aguarde uma execução da rotina e consulte novamente até aparecer a versão retornada pelo central.
+Repita a consulta local até aparecer `Acesso principal` com a versão retornada pelo central.
+
+### 2. Registrar entrada e saída durante a queda
 
 ```powershell
 docker compose stop postgres-central
+$base = 'http://127.0.0.1:8080'
+$entrada = Invoke-WebRequest -UseBasicParsing -Uri "$base/entradas" -Method Post `
+  -ContentType 'application/json' -Body '{"pista":"entrada-1"}'
+$id = ($entrada.Content | ConvertFrom-Json).id
+$saida = Invoke-WebRequest -UseBasicParsing -Uri "$base/tickets/$id/saida" -Method Post
+$entrada.StatusCode
+$saida.StatusCode
+Invoke-RestMethod "$base/tickets/$id"
+```
+
+A entrada deve retornar `201`, a saída `200` e a consulta deve mostrar o mesmo ticket com `saidaEm`. O banco local deve ter duas pendências com `enviado_em` vazio e conservar o nome `Acesso principal`.
+
+```powershell
+docker compose exec -T postgres psql -U cancela -d cancela -c "SELECT id, tipo, enviado_em FROM outbox WHERE ticket_id = '$id';"
 docker compose exec -T postgres psql -U cancela -d cancela -c "SELECT pista, nome_exibicao, versao FROM configuracao_pista WHERE pista = 'entrada-1';"
 ```
 
-O local continua mostrando `Acesso principal`. Religue o central e publique uma nova versão. Após a próxima sincronização, o local mostra `Acesso visitantes`. O campo `entregue_em` confirma no central a gravação local de cada versão.
+### 3. Restabelecer a conexão e conferir os dois sentidos
 
 ```powershell
 docker compose up -d --wait postgres-central
 docker compose exec -T postgres-central psql -U cancela -d cancela_central -c "INSERT INTO configuracao_pista (pista, nome_exibicao) VALUES ('entrada-1', 'Acesso visitantes') RETURNING versao;"
+```
+
+Após a sincronização, consulte os dois bancos.
+
+```powershell
+docker compose exec -T postgres-central psql -U cancela -d cancela_central -c "SELECT ordem, evento_id, tipo FROM movimento WHERE ticket_id = '$id' ORDER BY ordem;"
+docker compose exec -T postgres psql -U cancela -d cancela -c "SELECT id, tipo, enviado_em FROM outbox WHERE ticket_id = '$id';"
 docker compose exec -T postgres psql -U cancela -d cancela -c "SELECT pista, nome_exibicao, versao FROM configuracao_pista WHERE pista = 'entrada-1';"
 docker compose exec -T postgres-central psql -U cancela -d cancela_central -c "SELECT versao, nome_exibicao, entregue_em FROM configuracao_pista WHERE pista = 'entrada-1' ORDER BY versao;"
 ```
 
-O teste `SincronizacaoConfiguracoesTest` publica uma versão enquanto o central recusa conexões da aplicação. Ele verifica a entrega na volta, o reenvio após falha na confirmação e a preservação da versão mais nova ao reentregar uma publicação antiga.
+O central deve ter duas linhas na ordem entrada → saída, com os mesmos UUIDs da outbox. No local, as duas linhas devem ter `enviado_em` preenchido. A pista deve mostrar `Acesso visitantes` na nova versão, com a respectiva confirmação em `entregue_em` no central.
 
-Ao terminar, encerre a aplicação e use `docker compose down` para parar os serviços e preservar os volumes.
+Neste roteiro, parar o central também interrompe as publicações, por isso o novo nome é publicado depois que o serviço volta. Para publicar **durante** a interrupção, mantenha o central ligado e bloqueie apenas o acesso da aplicação. O teste abaixo reproduz essa situação com um usuário de conexão exclusivo da aplicação no ambiente de teste.
 
-A integração com cancelas físicas, pagamentos e interface gráfica fica fora do escopo da primeira versão. Veja a [arquitetura da sincronização](docs/arquitetura.md) e as [convenções do repositório](AGENTS.md).
+```powershell
+.\mvnw.cmd "-Dtest=SincronizacaoConfiguracoesTest" test
+```
+
+Para encerrar a demonstração, pare o JAR com Ctrl+C e execute `docker compose down` para preservar os volumes.
+
+## Verificações
+
+A suíte tem nove testes de integração com PostgreSQL. Ela cobre entrada e saída, concorrência na saída, falha na confirmação, reconexão e reenvio, inclusive de uma configuração antiga. Em uma execução de ponta a ponta com o JAR, a entrada recebeu `201` e a saída `200` durante a interrupção. Após a reconexão, a configuração nova chegou ao local e os dois eventos ficaram em ordem no central. Com a confirmação local da entrada bloqueada no teste, o central recebeu 11 tentativas com o mesmo UUID e persistiu uma única linha para essa entrada.
+
+## Licença
+
+[MIT](LICENSE)
