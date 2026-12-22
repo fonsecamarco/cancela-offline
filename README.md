@@ -4,7 +4,7 @@ Backend de portfólio em Java 21, Spring Boot e PostgreSQL. Simula as cancelas d
 
 ## O que já funciona
 
-A API registra a entrada do veículo e emite um ticket. O ticket e a pendência de envio são gravados juntos no PostgreSQL local. A API responde com sucesso após a confirmação dessa transação. O ticket pode ser consultado pelo mesmo identificador após reiniciar a aplicação.
+A API emite um ticket na entrada e aceita uma única saída por ticket. Em cada operação, o movimento e a pendência de envio são gravados na mesma transação do PostgreSQL local. A API responde com sucesso após a confirmação. O ticket pode ser consultado pelo mesmo identificador após reiniciar a aplicação.
 
 ## Executar localmente
 
@@ -16,11 +16,11 @@ docker compose up -d --wait
 java -jar target/cancela-offline-0.1.0-SNAPSHOT.jar
 ```
 
-O comando `verify` compila, executa os testes de integração em um PostgreSQL temporário do Testcontainers e empacota a aplicação. O Compose sobe o PostgreSQL da demonstração em `127.0.0.1:55432` com um volume nomeado. O Flyway aplica a primeira migração na inicialização. A API atende em `http://127.0.0.1:8080`.
+O comando `verify` compila, executa os testes de integração em um PostgreSQL temporário do Testcontainers e empacota a aplicação. O Compose sobe o PostgreSQL da demonstração em `127.0.0.1:55432` com um volume nomeado. O Flyway aplica as migrações pendentes na inicialização. A API atende em `http://127.0.0.1:8080`.
 
 Para usar outro PostgreSQL, configure `CANCELA_DB_URL` (URL JDBC), `CANCELA_DB_USUARIO` e `CANCELA_DB_SENHA`. As credenciais padrão são para a demonstração local.
 
-## Emitir um ticket e verificar a persistência
+## Emitir um ticket e registrar a saída
 
 Em outro terminal, registre uma entrada.
 
@@ -40,11 +40,21 @@ No terminal da aplicação, pressione Ctrl+C e execute novamente o comando `java
 Invoke-RestMethod "http://127.0.0.1:8080/tickets/$($ticket.id)"
 ```
 
-O `GET /tickets/{id}` retorna `200 OK` com os mesmos dados ou `404 Not Found` para um UUID ausente no banco. Ao terminar, encerre a aplicação e use `docker compose down` para parar o PostgreSQL e manter o volume.
+Registre a saída usando o mesmo ticket.
+
+```powershell
+Invoke-RestMethod -Method Post "http://127.0.0.1:8080/tickets/$($ticket.id)/saida"
+Invoke-RestMethod "http://127.0.0.1:8080/tickets/$($ticket.id)"
+```
+
+O `POST /tickets/{id}/saida` recebe o UUID no caminho e dispensa corpo. Retorna `200 OK` com os dados do ticket e `saidaEm` em UTC. Uma saída já registrada retorna `409 Conflict`, inclusive quando duas solicitações chegam ao mesmo tempo. Um ticket inexistente retorna `404 Not Found` e um UUID malformado retorna `400 Bad Request`.
+
+O `GET /tickets/{id}` retorna `200 OK` com os dados atuais do ticket ou `404 Not Found` para um UUID ausente no banco. O campo `saidaEm` aparece depois da saída.
+
+Ao terminar, encerre a aplicação e use `docker compose down` para parar o PostgreSQL e manter o volume.
 
 ## Próximos incrementos
 
-- Registrar a saída usando o ticket emitido na entrada.
 - Enviar os movimentos ao PostgreSQL central em segundo plano e retomar o envio após reconectar.
 - Aplicar no banco local uma configuração publicada no central, como o nome de exibição de uma pista.
 

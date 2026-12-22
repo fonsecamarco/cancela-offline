@@ -2,9 +2,11 @@
 
 ## Incremento atual
 
-A aplicação usa uma única fonte de dados, ligada ao PostgreSQL local. No `POST /entradas`, o serviço insere o ticket e a pendência de entrada na tabela `outbox` dentro da mesma transação JDBC. O controller responde com `201 Created` após a confirmação. O `GET /tickets/{id}` consulta o ticket no banco local.
+A aplicação usa uma única fonte de dados, ligada ao PostgreSQL local. No `POST /entradas`, o serviço grava o ticket e a pendência de entrada na mesma transação. No `POST /tickets/{id}/saida`, grava o horário de saída e a respectiva pendência. A API retorna sucesso após a confirmação da operação. O `GET /tickets/{id}` consulta o estado atual do ticket.
 
-Cada pendência de entrada tem um UUID próprio e referencia o ticket que contém os dados do movimento. A entrega das pendências e o fluxo de retorno do central são etapas futuras descritas abaixo.
+A migração V2 acrescenta a coluna `saida_em`, que fica vazia nos tickets existentes. A saída usa um `UPDATE` condicionado a `saida_em IS NULL`. Quando duas transações disputam a mesma linha, o PostgreSQL reavalia essa condição após a confirmação da primeira. A outra requisição retorna `409 Conflict`. [Isolamento de transações no PostgreSQL](https://www.postgresql.org/docs/17/transaction-iso.html#XACT-READ-COMMITTED)
+
+Cada pendência tem um UUID próprio e referencia o ticket que contém os dados do movimento. A tabela `outbox` permite uma pendência por tipo de movimento para cada ticket. A entrega das pendências e o fluxo de retorno do central são etapas futuras descritas abaixo.
 
 ## Dois bancos na prática
 
