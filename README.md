@@ -115,6 +115,8 @@ Para encerrar a demonstração e preservar os volumes, execute `docker compose d
 
 ## Verificações
 
+A CI também sobe os três serviços com Compose, para o central e registra uma entrada e uma saída. Após religar o banco, o job confere os UUIDs e a ordem dos eventos no central e verifica que a outbox ficou sem pendências para o ticket.
+
 A suíte tem nove testes de integração com PostgreSQL. Ela cobre entrada e saída, concorrência na saída, falha na confirmação, reconexão e reenvio, inclusive de uma configuração antiga. Com a confirmação local da entrada bloqueada no teste, o central recebeu 11 tentativas com o mesmo UUID e persistiu uma única linha para essa entrada.
 
 Na execução do Compose mostrada no GIF, a entrada recebeu `201` e a saída `200` com o central parado, deixando duas pendências locais. Na volta, o mesmo contêiner da API enviou os dois eventos em ordem e a outbox ficou sem pendências para o ticket. A nova configuração de pista também chegou ao banco local. Em outra execução, a API iniciou com apenas o banco local e retornou `201` ao registrar uma entrada.

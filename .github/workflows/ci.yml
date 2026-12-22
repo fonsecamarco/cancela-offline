@@ -20,3 +20,23 @@ jobs:
           cache: maven
       - name: Compilar e executar os testes
         run: ./mvnw -B verify
+
+  verificar-compose:
+    name: Verificar sincronização com Compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      COMPOSE_PROJECT_NAME: cancela-ci
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Registrar ticket offline e confirmar sincronização
+        shell: pwsh
+        run: ./.github/scripts/verificar-compose.ps1
+      - name: Mostrar logs em caso de falha
+        if: failure()
+        run: docker compose logs --tail 150
+      - name: Remover os contêineres e volumes do teste
+        if: always()
+        run: docker compose down --volumes
