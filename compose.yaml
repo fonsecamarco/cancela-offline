@@ -17,5 +17,22 @@ services:
       timeout: 3s
       retries: 15
 
+  postgres-central:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: cancela_central
+      POSTGRES_USER: cancela
+      POSTGRES_PASSWORD: cancela-central
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - dados-centrais:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "cancela", "-d", "cancela_central"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
 volumes:
   dados-locais:
+  dados-centrais:
