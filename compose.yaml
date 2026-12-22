@@ -1,0 +1,21 @@
+name: cancela-offline
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: cancela
+      POSTGRES_USER: cancela
+      POSTGRES_PASSWORD: cancela-local
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - dados-locais:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "cancela", "-d", "cancela"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  dados-locais:
